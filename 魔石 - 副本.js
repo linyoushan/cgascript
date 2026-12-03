@@ -1,6 +1,6 @@
 /**
  * 杰诺瓦镇外刷魔石 - CGAssistantJS 主插件
- * Version: 0.3.4-pet
+ * Version: 0.3.6-pet
  *
  * 流程：
  * 莎莲娜挂机
@@ -393,8 +393,10 @@ function healAtHospital() {
     ], function() {
         var player = cga.GetPlayerInfo();
         if (player.hp < 1000) {
-            talkToNurse(2, '回复生命力', function() {
-                waitForFullHP(healPetsAtHospital);
+            talkToNurse(2, '回复生命力', function(menu) {
+                waitForFullHP(function() {
+                    healPetsAtHospital(menu);
+                });
             });
         } else {
             healPetsAtHospital();
@@ -402,14 +404,19 @@ function healAtHospital() {
     });
 }
 
-function talkToNurse(menuIndex, action, cb) {
+function talkToNurse(menuIndex, action, cb, menu) {
     if (stopped) return;
 
-    cga.AsyncWaitNPCDialog(function(err1, dlg1) {
+    function selectService(err1, dlg1) {
         if (stopped) return;
 
         if (err1 || !dlg1) {
             fail('没有收到护士第一次对话框', err1);
+            return;
+        }
+
+        if (dlg1.type !== 2) {
+            fail('护士窗口不是预期的服务菜单：' + JSON.stringify(dlg1));
             return;
         }
 
@@ -435,23 +442,67 @@ function talkToNurse(menuIndex, action, cb) {
                 return;
             }
 
+            // 先处理补给结果窗口，避免下一轮对话误读未关闭的“确定”窗口。
+            cga.AsyncWaitNPCDialog(function(err3, dlg3) {
+                if (stopped) return;
+
+                if (err3 || !dlg3) {
+                    fail('没有收到护士' + action + '结果窗口', err3);
+                    return;
+                }
+
+                log('护士' + action + '结果：' + JSON.stringify(dlg3));
+
+                if (dlg3.type !== 0 || dlg3.options !== 1) {
+                    fail('护士补给结果不是预期的确定窗口：' +
+                        JSON.stringify(dlg3));
+                    return;
+                }
+
+                // “确定”会自动返回服务菜单，先接收它，再继续下一项补给。
+                cga.AsyncWaitNPCDialog(function(err4, nextMenu) {
+                    if (stopped) return;
+
+                    if (err4 || !nextMenu) {
+                        fail('护士补给后没有返回服务菜单', err4);
+                        return;
+                    }
+
+                    if (nextMenu.type !== 2) {
+                        fail('护士补给后返回的不是服务菜单：' +
+                            JSON.stringify(nextMenu));
+                        return;
+                    }
+
+                    cb(nextMenu);
+                }, CONFIG.healTimeout);
+
+                if (cga.ClickNPCDialog(1, -1) === false) {
+                    fail('点击护士补给结果确定按钮失败');
+                    return;
+                }
+            }, CONFIG.healTimeout);
+
             if (cga.ClickNPCDialog(confirmOption, -1) === false) {
                 fail('点击护士治疗确认按钮失败');
                 return;
             }
-
-            cb();
         }, CONFIG.healTimeout);
 
         if (cga.ClickNPCDialog(0, menuIndex) === false) {
             fail('选择护士' + action + '菜单失败');
         }
-    }, CONFIG.healTimeout);
+    }
 
-    cga.TurnTo(CONFIG.nurseNpcX, CONFIG.nurseNpcY);
+    if (menu) {
+        selectService(null, menu);
+    } else {
+        cga.AsyncWaitNPCDialog(selectService, CONFIG.healTimeout);
+        cga.TurnTo(CONFIG.nurseNpcX, CONFIG.nurseNpcY);
+    }
 }
 
-function healPetsAtHospital() {
+function healPetsAtHospital(menu) {
     if (stopped) return;
 
     var targets = getPetsNeedingMP();
@@ -500,7 +551,7 @@ function healPetsAtHospital() {
                     }).join('、'));
             }
         }, 500);
-    });
+    }, menu);
 }
 
 /* =========================
