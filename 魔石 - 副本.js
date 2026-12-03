@@ -1,6 +1,6 @@
 /**
  * 杰诺瓦镇外刷魔石 - CGAssistantJS 主插件
- * Version: 0.3.3
+ * Version: 0.3.4-pet
  *
  * 流程：
  * 莎莲娜挂机
@@ -317,7 +317,7 @@ function returnToVillage() {
         monitoringFarmMove = false;
         log('已停止遇敌，准备回村');
 
-        // 已经到村后，根据当前 HP 决定是否去医院
+        // 人物低血或任一随身宠物低蓝时去医院。
         function continueReturnAtVillage() {
             var player = cga.GetPlayerInfo();
 
@@ -326,16 +326,18 @@ function returnToVillage() {
                 return;
             }
 
-            if (player.hp < 1000) {
+            var pets = getPetsNeedingMP();
+
+            if (player.hp < 1000 || pets.length > 0) {
                 log(
                     '当前 HP ' + player.hp + '/' + player.maxhp +
-                    '，低于 1000，前往医院治疗'
+                    '，低蓝宠物数量=' + pets.length + '，前往医院补给'
                 );
                 healAtHospital();
             } else {
                 log(
                     '当前 HP ' + player.hp + '/' + player.maxhp +
-                    '，达到或超过 1000，跳过医院，直接卖魔石'
+                    '，宠物无需回蓝，跳过医院，直接卖魔石'
                 );
                 sellStones();
             }
@@ -371,6 +373,11 @@ function returnToVillage() {
    医院治疗
 ========================= */
 
+function getPetsNeedingMP() {
+    return cga.GetPetsInfo().filter(function(pet) {
+        return pet.mp < 100 && pet.mp < pet.maxmp;
+    });
+}
 
 function healAtHospital() {
     if (stopped) return;
@@ -384,66 +391,123 @@ function healAtHospital() {
         [CONFIG.hospitalDoorX, CONFIG.hospitalDoorY, CONFIG.hospitalMap],
         [CONFIG.nurseStandX, CONFIG.nurseStandY]
     ], function() {
-        cga.AsyncWaitNPCDialog(function(err1, dlg1) {
-            if (stopped) return;
-
-            if (err1 || !dlg1) {
-                fail('没有收到护士第一次对话框', err1);
-                return;
-            }
-
-            // log('护士第一次对话框：' + JSON.stringify(dlg1));
-            // log('准备选择第二项：回复生命力');
-
-            // 先注册后续对话监听
-            cga.AsyncWaitNPCDialog(function(err2, dlg2) {
-                if (stopped) return;
-
-                if (err2 || !dlg2) {
-                    fail('没有收到护士后续对话框', err2);
-                    return;
-                }
-
-                // log('护士后续对话框：' + JSON.stringify(dlg2));
-                // log('后续对话内容：' + dlg2.message);
-
-                var confirmOption;
-                if (dlg2.options === 12 || dlg2.options === 4) {
-                    confirmOption = 4;
-                } else if (dlg2.options === 3 || dlg2.options === 1) {
-                    confirmOption = 1;
-                } else {
-                    fail('护士后续对话没有支持的是/确定按钮：' +
-                        JSON.stringify(dlg2));
-                    return;
-                }
-
-                // log('确认护士治疗');
-                if (cga.ClickNPCDialog(confirmOption, -1) === false) {
-                    fail('点击护士治疗确认按钮失败');
-                    return;
-                }
-
-                waitForFullHP();
-            }, CONFIG.healTimeout);
-
-            // 注册监听后，再点击第二项
-            if (cga.ClickNPCDialog(0, 2) === false) {
-                fail('选择护士回复生命力菜单失败');
-            }
-        }, CONFIG.healTimeout);
-
-        cga.TurnTo(CONFIG.nurseNpcX, CONFIG.nurseNpcY);
+        var player = cga.GetPlayerInfo();
+        if (player.hp < 1000) {
+            talkToNurse(2, '回复生命力', function() {
+                waitForFullHP(healPetsAtHospital);
+            });
+        } else {
+            healPetsAtHospital();
+        }
     });
 }
 
+function talkToNurse(menuIndex, action, cb) {
+    if (stopped) return;
 
+    cga.AsyncWaitNPCDialog(function(err1, dlg1) {
+        if (stopped) return;
+
+        if (err1 || !dlg1) {
+            fail('没有收到护士第一次对话框', err1);
+            return;
+        }
+
+        log('护士' + action + '，选择菜单索引=' + menuIndex);
+
+        // 先注册后续对话监听
+        cga.AsyncWaitNPCDialog(function(err2, dlg2) {
+            if (stopped) return;
+
+            if (err2 || !dlg2) {
+                fail('没有收到护士后续对话框', err2);
+                return;
+            }
+
+            var confirmOption;
+            if (dlg2.options === 12 || dlg2.options === 4) {
+                confirmOption = 4;
+            } else if (dlg2.options === 3 || dlg2.options === 1) {
+                confirmOption = 1;
+            } else {
+                fail('护士后续对话没有支持的是/确定按钮：' +
+                    JSON.stringify(dlg2));
+                return;
+            }
+
+            if (cga.ClickNPCDialog(confirmOption, -1) === false) {
+                fail('点击护士治疗确认按钮失败');
+                return;
+            }
+
+            cb();
+        }, CONFIG.healTimeout);
+
+        if (cga.ClickNPCDialog(0, menuIndex) === false) {
+            fail('选择护士' + action + '菜单失败');
+        }
+    }, CONFIG.healTimeout);
+
+    cga.TurnTo(CONFIG.nurseNpcX, CONFIG.nurseNpcY);
+}
+
+function healPetsAtHospital() {
+    if (stopped) return;
+
+    var targets = getPetsNeedingMP();
+    if (targets.length === 0) {
+        leaveHospital();
+        return;
+    }
+
+    // 护士第三项是宠物补给，CGA使用索引4，而不是普通列表索引2。
+    talkToNurse(4, '宠物补给', function() {
+        var start = Date.now();
+        var timer = setInterval(function() {
+            if (stopped) {
+                clearInterval(timer);
+                return;
+            }
+
+            var pets = cga.GetPetsInfo();
+            var remaining = [];
+            for (var i = 0; i < targets.length; i++) {
+                var pet = pets.find(function(current) {
+                    return current.index === targets[i].index;
+                });
+                if (!pet) {
+                    clearInterval(timer);
+                    fail('宠物补给期间目标宠物消失，停止后续流程');
+                    return;
+                }
+                if (pet.mp < pet.maxmp) {
+                    remaining.push(pet);
+                }
+            }
+
+            if (remaining.length === 0) {
+                clearInterval(timer);
+                log('已确认低蓝宠物全部回满MP');
+                leaveHospital();
+                return;
+            }
+
+            if (Date.now() - start > CONFIG.healTimeout) {
+                clearInterval(timer);
+                fail('宠物补给超时，请检查金币和护士菜单；未回满MP：' +
+                    remaining.map(function(pet) {
+                        return pet.name + '(' + pet.mp + '/' + pet.maxmp + ')';
+                    }).join('、'));
+            }
+        }, 500);
+    });
+}
 
 /* =========================
    等待护士治疗完成
 ========================= */
 
-function waitForFullHP() {
+function waitForFullHP(cb) {
     if (stopped) return;
 
     var start = Date.now();
@@ -464,8 +528,7 @@ function waitForFullHP() {
                 player.hp + '/' + player.maxhp
             );
 
-            // 治疗完成后，先从医院出口回到杰诺瓦镇
-            leaveHospital();
+            cb();
             return;
         }
 
